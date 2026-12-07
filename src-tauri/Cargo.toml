@@ -1,14 +1,18 @@
 [package]
 name = "todonoh"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
+description = "A tiny offline todo app"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 
+# No LTO: this machine has limited RAM, and the app is tiny anyway.
 [profile.release]
 strip = true
-lto = "thin"
+opt-level = "s"

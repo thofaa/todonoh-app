@@ -1,62 +1,71 @@
-<p align="center">
-  <img src="public/favicon.svg" alt="Todonoh" width="128" />
-</p>
+# TODONOH
 
-<h1 align="center">TODONOH &#x1F639;</h1>
+A small offline notes app: packs of notes, stored locally in SQLite, wrapped in a
+Tauri 2 desktop window. No PHP, no Node build step, no local web server.
 
-<p align="center">
-  A simple desktop todo app built with Laravel, Inertia.js, and Tauri.
-  <br />
-  (This project actually I use to learn laravel, but I migrate it to desktop app and use Tauri to make the app without shipping it to my browser and without changing the laravel code, hehe)
-</p>
+## Features
+
+- Packs (named collections) and notes inside them.
+- Add, rename, check off, and delete notes. Add, rename, and delete packs.
+- Each note can hold a free-form extra note below it; it stays collapsed until
+  hovered (or expanded with its chevron).
+- One three-dot menu per note for edit, extra note, and delete.
+- Blank/whitespace input is rejected in both the UI and Rust.
+- Deleting asks for confirmation first; deleting a pack deletes its notes.
+- The last opened pack is remembered.
+- The pack sidebar is a hover drawer at every window width (the edge tab or the
+  header button reveals it); it closes when the pointer leaves.
+- All data stays on this computer (`~/.local/share/com.makoo.todonoh/database/todonoh.sqlite`).
+- On first launch it imports the old Laravel database (`todo.sqlite`) from the
+  same folder, so existing packs and notes are preserved.
+
+## Run in development
+
+```bash
+cargo tauri dev
+```
 
 ## Build
 
-### Prerequisites
-
-- [PHP 8.5+](https://www.php.net/)
-- [Composer](https://getcomposer.org/)
-- [Node.js 22+](https://nodejs.org/)
-- [Rust](https://www.rust-lang.org/tools/install)
-- [Tauri Prerequisites](https://v2.tauri.app/start/prerequisites/)
-
-### Clone
-
 ```bash
-git clone https://github.com/your-username/todonoh.git
-cd todonoh
+cargo tauri build
 ```
 
-### Setup
+On a low-memory machine, limit Cargo's parallelism:
 
 ```bash
-composer install
-npm install
-cp .env.example .env
-php artisan key:generate
-php artisan migrate
+CARGO_BUILD_JOBS=2 cargo tauri build -- --jobs 2
 ```
 
-### Build the App
+Outputs:
+
+- binary: `src-tauri/target/release/todonoh`
+- deb: `src-tauri/target/release/bundle/deb/TODONOH_0.2.0_amd64.deb`
+- appimage: `src-tauri/target/release/bundle/appimage/TODONOH_0.2.0_amd64.AppImage`
+
+## Install for the current user
 
 ```bash
-npm run tauri:build
+bash scripts/install-app.sh
 ```
 
-Output: `src-tauri/target/release/bundle/appimage/TODONOH_0.1.0_amd64.AppImage`
+Installs the AppImage to `~/Applications/todonoh.AppImage`, links the `todonoh`
+command into `~/.local/bin` (on PATH), and adds the app menu entry.
 
-## Tech Stack
+## Tests
 
-- **Backend:** Laravel + PHP
-- **Frontend:** React + Inertia.js + Tailwind CSS
-- **Desktop:** Tauri v2
+```bash
+cd src-tauri && cargo test
+```
 
-## Platform Support
+Covers adding, renaming, checking, deleting, cascade delete, ordering, and
+validation at the database layer.
 
-| Platform | Status |
-|----------|--------|
-| Linux (x86_64) | Supported — `.deb` and `.AppImage` |
-| Windows | Not yet — needs Windows frankenphp binary + `.msi`/`.nsis` bundle targets |
-| macOS | Not yet — needs macOS frankenphp binary + `.dmg` bundle target |
+## Layout
 
-To add Windows/macOS support, update `src-tauri/tauri.conf.json` bundle targets and provide the matching [FrankenPHP](https://github.com/dunglas/frankenphp) sidecar binary for each platform.
+```
+ui/                 static HTML/CSS/JS frontend (no build step)
+src-tauri/src/      Rust backend: SQLite store + Tauri commands
+src-tauri/icons/    desktop icons
+scripts/            install helper
+```

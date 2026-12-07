@@ -1,216 +1,531 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::net::{TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-use tauri::{Manager, RunEvent};
+use rusqlite::{params, Connection};
+use serde::Serialize;
+use std::path::Path;
+use std::sync::Mutex;
+use tauri::{Manager, State};
 
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .expect("failed to bind ephemeral port")
-        .local_addr()
-        .expect("no local addr")
-        .port()
+const MAX_PACK_TITLE: usize = 60;
+const MAX_ITEM_DESC: usize = 250;
+const MAX_ITEM_DETAIL: usize = 4000;
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Pack {
+    id: i64,
+    title: String,
+    count: i64,
 }
 
-fn laravel_root(handle: &tauri::AppHandle) -> PathBuf {
-    if cfg!(debug_assertions) {
-        std::env::current_dir().expect("cwd").join("..")
-    } else {
-        handle
-            .path()
-            .resource_dir()
-            .expect("resource dir")
-            .join("resources/laravel")
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Item {
+    id: i64,
+    desc: String,
+    checked: bool,
+    detail: String,
+}
+
+fn db_err(error: rusqlite::Error) -> String {
+    format!("database error: {error}")
+}
+
+/// Trim and validate user text before it reaches SQLite.
+fn clean(value: &str, max_chars: usize, field: &str) -> Result<String, String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Err(format!("{field} cannot be empty."));
     }
+    if value.chars().count() > max_chars {
+        return Err(format!("{field} must be {max_chars} characters or fewer."));
+    }
+    Ok(value.to_string())
 }
 
-fn frankenphp_path(handle: &tauri::AppHandle) -> PathBuf {
-    if cfg!(debug_assertions) {
-        let dir = std::env::current_dir().expect("cwd").join("binaries");
-        std::fs::read_dir(&dir)
-            .expect("binaries dir")
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .find(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with("frankenphp-"))
+struct Store {
+    conn: Connection,
+}
+
+impl Store {
+    fn open(path: &Path) -> Result<Self, String> {
+        let conn = Connection::open(path).map_err(db_err)?;
+        Self::from_conn(conn)
+    }
+
+    fn from_conn(conn: Connection) -> Result<Self, String> {
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             CREATE TABLE IF NOT EXISTS todo_pack (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 title TEXT NOT NULL,
+                 created_at TEXT,
+                 updated_at TEXT
+             );
+             CREATE TABLE IF NOT EXISTS todo_list (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 desc TEXT NOT NULL,
+                 idpack INTEGER NOT NULL REFERENCES todo_pack(id) ON DELETE CASCADE,
+                 checked INTEGER NOT NULL DEFAULT 0,
+                 detail TEXT NOT NULL DEFAULT '',
+                 created_at TEXT,
+                 updated_at TEXT
+             );",
+        )
+        .map_err(db_err)?;
+
+        // Existing databases from older versions do not have the detail column.
+        let has_detail: bool = conn
+            .query_row(
+                "SELECT EXISTS(
+                     SELECT 1 FROM pragma_table_info('todo_list') WHERE name = 'detail'
+                 )",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(db_err)?;
+        if !has_detail {
+            conn.execute(
+                "ALTER TABLE todo_list ADD COLUMN detail TEXT NOT NULL DEFAULT ''",
+                [],
+            )
+            .map_err(db_err)?;
+        }
+
+        Ok(Self { conn })
+    }
+
+    fn packs(&self) -> Result<Vec<Pack>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT p.id, p.title,
+                        (SELECT COUNT(*) FROM todo_list l WHERE l.idpack = p.id)
+                 FROM todo_pack p
+                 ORDER BY p.id",
+            )
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(Pack {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    count: row.get(2)?,
+                })
             })
-            .unwrap_or_else(|| panic!("frankenphp sidecar not found in {}", dir.display()))
-    } else {
-        handle
-            .path()
-            .resource_dir()
-            .expect("resource dir")
-            .join("resources/bin/frankenphp")
+            .map_err(db_err)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)
     }
-}
 
-fn ensure_executable(p: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    if let Ok(meta) = std::fs::metadata(p) {
-        let mut perm = meta.permissions();
-        if perm.mode() & 0o111 != 0o111 {
-            perm.set_mode(0o755);
-            std::fs::set_permissions(p, perm).ok();
+    fn add_pack(&self, title: &str) -> Result<Pack, String> {
+        let title = clean(title, MAX_PACK_TITLE, "Pack name")?;
+        self.conn
+            .execute(
+                "INSERT INTO todo_pack (title, created_at, updated_at)
+                 VALUES (?1, datetime('now'), datetime('now'))",
+                params![title],
+            )
+            .map_err(db_err)?;
+        Ok(Pack {
+            id: self.conn.last_insert_rowid(),
+            title,
+            count: 0,
+        })
+    }
+
+    fn rename_pack(&self, id: i64, title: &str) -> Result<(), String> {
+        let title = clean(title, MAX_PACK_TITLE, "Pack name")?;
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE todo_pack SET title = ?2, updated_at = datetime('now') WHERE id = ?1",
+                params![id, title],
+            )
+            .map_err(db_err)?;
+        if changed == 0 {
+            return Err("That pack no longer exists.".to_string());
         }
+        Ok(())
     }
-}
 
-fn app_key(data_dir: &Path) -> String {
-    let key_file = data_dir.join("app.key");
-    if let Ok(key) = std::fs::read_to_string(&key_file) {
-        let trimmed = key.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
+    fn delete_pack(&self, id: i64) -> Result<(), String> {
+        self.conn
+            .execute("DELETE FROM todo_pack WHERE id = ?1", params![id])
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    fn items(&self, pack_id: i64) -> Result<Vec<Item>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, desc, checked, detail FROM todo_list WHERE idpack = ?1 ORDER BY id",
+            )
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map(params![pack_id], |row| {
+                Ok(Item {
+                    id: row.get(0)?,
+                    desc: row.get(1)?,
+                    checked: row.get(2)?,
+                    detail: row.get(3)?,
+                })
+            })
+            .map_err(db_err)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)
+    }
+
+    fn add_item(&self, pack_id: i64, desc: &str) -> Result<Item, String> {
+        let desc = clean(desc, MAX_ITEM_DESC, "Note")?;
+        self.conn
+            .execute(
+                "INSERT INTO todo_list (desc, idpack, checked, created_at, updated_at)
+                 VALUES (?1, ?2, 0, datetime('now'), datetime('now'))",
+                params![desc, pack_id],
+            )
+            .map_err(|error| match error {
+                rusqlite::Error::SqliteFailure(code, _)
+                    if code.code == rusqlite::ErrorCode::ConstraintViolation =>
+                {
+                    "That pack no longer exists.".to_string()
+                }
+                other => db_err(other),
+            })?;
+        Ok(Item {
+            id: self.conn.last_insert_rowid(),
+            desc,
+            checked: false,
+            detail: String::new(),
+        })
+    }
+
+    fn set_item_detail(&self, id: i64, detail: &str) -> Result<(), String> {
+        let detail = detail.trim();
+        if detail.chars().count() > MAX_ITEM_DETAIL {
+            return Err(format!(
+                "Extra note must be {MAX_ITEM_DETAIL} characters or fewer."
+            ));
         }
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE todo_list SET detail = ?2, updated_at = datetime('now') WHERE id = ?1",
+                params![id, detail],
+            )
+            .map_err(db_err)?;
+        if changed == 0 {
+            return Err("That note no longer exists.".to_string());
+        }
+        Ok(())
     }
-    use std::io::Read;
-    let mut seed = [0u8; 16];
-    std::fs::File::open("/dev/urandom")
-        .expect("open /dev/urandom")
-        .read_exact(&mut seed)
-        .expect("read entropy");
-    let key: String = seed.iter().map(|b| format!("{b:02x}")).collect();
-    std::fs::write(&key_file, &key).expect("persist app key");
-    key
-}
 
-fn prepare_state(data_dir: &Path) {
-    let dirs = [
-        "database",
-        "storage/app/private",
-        "storage/app/public",
-        "storage/framework/cache/data",
-        "storage/framework/views",
-        "storage/logs",
-    ];
-    for rel in dirs {
-        std::fs::create_dir_all(data_dir.join(rel)).expect("create state dir");
+    fn update_item_desc(&self, id: i64, desc: &str) -> Result<(), String> {
+        let desc = clean(desc, MAX_ITEM_DESC, "Note")?;
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE todo_list SET desc = ?2, updated_at = datetime('now') WHERE id = ?1",
+                params![id, desc],
+            )
+            .map_err(db_err)?;
+        if changed == 0 {
+            return Err("That note no longer exists.".to_string());
+        }
+        Ok(())
     }
-    let db = data_dir.join("database/todo.sqlite");
-    if !db.exists() {
-        std::fs::write(&db, b"").expect("create sqlite file");
-    }
-}
 
-fn app_env(data_dir: &Path, port: u16) -> Vec<(&'static str, String)> {
-    let mut env = vec![
-        ("APP_ENV", "production".to_string()),
-        ("APP_DEBUG", "false".to_string()),
-    ];
-    if !cfg!(debug_assertions) {
-        env.extend([
-            ("APP_KEY", app_key(data_dir)),
-            ("DB_CONNECTION", "sqlite".to_string()),
-            (
-                "DB_DATABASE",
-                data_dir.join("database/todo.sqlite").to_str().expect("utf8").to_string(),
-            ),
-            ("SESSION_DRIVER", "database".to_string()),
-            ("CACHE_STORE", "file".to_string()),
-            (
-                "APP_STORAGE_PATH",
-                data_dir.join("storage").to_str().expect("utf8").to_string(),
-            ),
-            ("APP_URL", format!("http://127.0.0.1:{port}")),
-        ]);
+    fn set_item_checked(&self, id: i64, checked: bool) -> Result<(), String> {
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE todo_list SET checked = ?2, updated_at = datetime('now') WHERE id = ?1",
+                params![id, checked],
+            )
+            .map_err(db_err)?;
+        if changed == 0 {
+            return Err("That note no longer exists.".to_string());
+        }
+        Ok(())
     }
-    env
-}
 
-fn migrate(fp: &Path, laravel_root: &Path, env: &[(&'static str, String)], data_dir: &Path) {
-    if cfg!(debug_assertions) || data_dir.join(".migrated").exists() {
-        return;
-    }
-    let mut cmd = Command::new(fp);
-    cmd.args(["php-cli", "artisan", "migrate", "--force"])
-        .current_dir(laravel_root);
-    for (key, value) in env {
-        cmd.env(key, value);
-    }
-    let output = cmd.output().unwrap_or_else(|e| panic!("spawn migrate ({}): {e}", fp.display()));
-    if output.status.success() {
-        std::fs::write(data_dir.join(".migrated"), b"ok").ok();
-    } else {
-        eprintln!(
-            "migrate failed:\n{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+    fn delete_item(&self, id: i64) -> Result<(), String> {
+        self.conn
+            .execute("DELETE FROM todo_list WHERE id = ?1", params![id])
+            .map_err(db_err)?;
+        Ok(())
     }
 }
 
-type ServerChild = Arc<Mutex<Option<Child>>>;
+struct Db(Mutex<Store>);
+
+fn with_store<T>(
+    db: &State<'_, Db>,
+    action: impl FnOnce(&Store) -> Result<T, String>,
+) -> Result<T, String> {
+    let store = db
+        .0
+        .lock()
+        .map_err(|_| "The database is busy, try again.".to_string())?;
+    action(&store)
+}
+
+#[tauri::command]
+fn list_packs(db: State<'_, Db>) -> Result<Vec<Pack>, String> {
+    with_store(&db, Store::packs)
+}
+
+#[tauri::command]
+fn list_items(db: State<'_, Db>, pack_id: i64) -> Result<Vec<Item>, String> {
+    with_store(&db, |store| store.items(pack_id))
+}
+
+#[tauri::command]
+fn add_pack(db: State<'_, Db>, title: String) -> Result<Pack, String> {
+    with_store(&db, |store| store.add_pack(&title))
+}
+
+#[tauri::command]
+fn rename_pack(db: State<'_, Db>, id: i64, title: String) -> Result<(), String> {
+    with_store(&db, |store| store.rename_pack(id, &title))
+}
+
+#[tauri::command]
+fn delete_pack(db: State<'_, Db>, id: i64) -> Result<(), String> {
+    with_store(&db, |store| store.delete_pack(id))
+}
+
+#[tauri::command]
+fn add_item(db: State<'_, Db>, pack_id: i64, desc: String) -> Result<Item, String> {
+    with_store(&db, |store| store.add_item(pack_id, &desc))
+}
+
+#[tauri::command]
+fn update_item_desc(db: State<'_, Db>, id: i64, desc: String) -> Result<(), String> {
+    with_store(&db, |store| store.update_item_desc(id, &desc))
+}
+
+#[tauri::command]
+fn set_item_checked(db: State<'_, Db>, id: i64, checked: bool) -> Result<(), String> {
+    with_store(&db, |store| store.set_item_checked(id, checked))
+}
+
+#[tauri::command]
+fn set_item_detail(db: State<'_, Db>, id: i64, detail: String) -> Result<(), String> {
+    with_store(&db, |store| store.set_item_detail(id, &detail))
+}
+
+#[tauri::command]
+fn delete_item(db: State<'_, Db>, id: i64) -> Result<(), String> {
+    with_store(&db, |store| store.delete_item(id))
+}
+
+/// Open the app database, importing the old Laravel/FrankenPHP database once
+/// so existing packs and notes survive the rewrite.
+fn open_store(app: &tauri::AppHandle) -> Result<Store, String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("cannot resolve data directory: {error}"))?;
+    let db_dir = data_dir.join("database");
+    std::fs::create_dir_all(&db_dir).map_err(|error| format!("cannot create data directory: {error}"))?;
+
+    let db_path = db_dir.join("todonoh.sqlite");
+    let legacy_path = db_dir.join("todo.sqlite");
+    if !db_path.exists() && legacy_path.exists() {
+        std::fs::copy(&legacy_path, &db_path)
+            .map_err(|error| format!("cannot import existing notes: {error}"))?;
+    }
+
+    Store::open(&db_path)
+}
 
 fn main() {
-    let server: ServerChild = Arc::new(Mutex::new(None));
-    let server_for_setup = server.clone();
     tauri::Builder::default()
-        .setup(move |app| {
-            let handle = app.handle().clone();
-            let port = free_port();
-            let laravel = laravel_root(&handle);
-            let fp = frankenphp_path(&handle);
-            for required in [laravel.join("public/index.php"), fp.clone()] {
-                if !required.exists() {
-                    panic!("packaged file missing: {}", required.display());
-                }
-            }
-            ensure_executable(&fp);
-            let data_dir = handle.path().app_data_dir().expect("app data dir");
-            prepare_state(&data_dir);
-
-            let mut cmd = Command::new(&fp);
-            cmd.args([
-                "php-server",
-                "--root",
-                laravel.join("public").to_str().expect("utf8 path"),
-                "--listen",
-                &format!("127.0.0.1:{port}"),
-            ]);
-            let env = app_env(&data_dir, port);
-            for (key, value) in &env {
-                cmd.env(key, value);
-            }
-
-            let child = Some(
-                cmd.stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
-                    .map_err(|e| {
-                        eprintln!("frankenphp spawn failed: {e}");
-                        e
-                    })?,
-            );
-            *server_for_setup.lock().expect("server lock") = child;
-
-            migrate(&fp, &laravel, &env, &data_dir);
-
-            std::thread::spawn(move || {
-                for _ in 0..60 {
-                    if TcpStream::connect(("127.0.0.1", port)).is_ok() {
-                        if let Some(w) = handle.get_webview_window("main") {
-                            let url = format!("http://127.0.0.1:{port}");
-                            let _ = w.eval(&format!("window.location.replace('{url}')"));
-                        }
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(500));
-                }
-            });
+        .setup(|app| {
+            let store = open_store(app.handle()).map_err(std::io::Error::other)?;
+            app.manage(Db(Mutex::new(store)));
             Ok(())
         })
-        .build(tauri::generate_context!())
-        .expect("error while building tauri application")
-        .run(move |_, event| {
-            if let RunEvent::Exit = event {
-                if let Some(mut child) = server.lock().expect("server lock").take() {
-                    let _ = child.kill();
-                }
-            }
-        });
+        .invoke_handler(tauri::generate_handler![
+            list_packs,
+            list_items,
+            add_pack,
+            rename_pack,
+            delete_pack,
+            add_item,
+            update_item_desc,
+            set_item_checked,
+            set_item_detail,
+            delete_item
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running TODONOH");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store() -> Store {
+        Store::from_conn(Connection::open_in_memory().expect("open in-memory database"))
+            .expect("create schema")
+    }
+
+    #[test]
+    fn pack_lifecycle() {
+        let store = store();
+        assert_eq!(store.packs().unwrap(), vec![]);
+
+        let pack = store.add_pack("  Work  ").unwrap();
+        assert_eq!(pack.title, "Work");
+        assert_eq!(pack.count, 0);
+        assert_eq!(store.packs().unwrap(), vec![pack.clone()]);
+
+        store.rename_pack(pack.id, "Deep work").unwrap();
+        assert_eq!(store.packs().unwrap()[0].title, "Deep work");
+
+        store.delete_pack(pack.id).unwrap();
+        assert!(store.packs().unwrap().is_empty());
+    }
+
+    #[test]
+    fn item_lifecycle_and_count() {
+        let store = store();
+        let pack = store.add_pack("Inbox").unwrap();
+        assert_eq!(store.items(pack.id).unwrap(), vec![]);
+
+        let item = store.add_item(pack.id, "  buy milk  ").unwrap();
+        assert_eq!(item.desc, "buy milk");
+        assert_eq!(item.detail, "");
+        assert!(!item.checked);
+        assert_eq!(store.items(pack.id).unwrap(), vec![item.clone()]);
+        assert_eq!(store.packs().unwrap()[0].count, 1);
+
+        store.update_item_desc(item.id, "buy oat milk").unwrap();
+        store.set_item_checked(item.id, true).unwrap();
+        store
+            .set_item_detail(item.id, "  get the barista one\ncheck the date  ")
+            .unwrap();
+        let saved = &store.items(pack.id).unwrap()[0];
+        assert_eq!(saved.desc, "buy oat milk");
+        assert!(saved.checked);
+        assert_eq!(saved.detail, "get the barista one\ncheck the date");
+
+        store.set_item_detail(item.id, "   ").unwrap();
+        assert_eq!(store.items(pack.id).unwrap()[0].detail, "");
+
+        store.set_item_checked(item.id, false).unwrap();
+        assert!(!store.items(pack.id).unwrap()[0].checked);
+
+        store.delete_item(item.id).unwrap();
+        assert!(store.items(pack.id).unwrap().is_empty());
+        assert_eq!(store.packs().unwrap()[0].count, 0);
+    }
+
+    #[test]
+    fn deleting_a_pack_deletes_its_notes() {
+        let store = store();
+        let pack = store.add_pack("Temp").unwrap();
+        store.add_item(pack.id, "one").unwrap();
+        store.add_item(pack.id, "two").unwrap();
+
+        store.delete_pack(pack.id).unwrap();
+        assert!(store.packs().unwrap().is_empty());
+        assert!(store.items(pack.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn items_stay_in_insertion_order() {
+        let store = store();
+        let pack = store.add_pack("Order").unwrap();
+        for desc in ["first", "second", "third"] {
+            store.add_item(pack.id, desc).unwrap();
+        }
+        let descs: Vec<_> = store
+            .items(pack.id)
+            .unwrap()
+            .into_iter()
+            .map(|item| item.desc)
+            .collect();
+        assert_eq!(descs, ["first", "second", "third"]);
+    }
+
+    #[test]
+    fn validation_rejects_blank_and_overlong_text() {
+        let store = store();
+        assert!(store.add_pack("   ").is_err());
+        assert!(store.add_pack(&"x".repeat(MAX_PACK_TITLE + 1)).is_err());
+        assert!(store.add_pack(&"x".repeat(MAX_PACK_TITLE)).is_ok());
+
+        let pack = store.add_pack("Limits").unwrap();
+        assert!(store.add_item(pack.id, "\n\t ").is_err());
+        assert!(store.add_item(pack.id, &"x".repeat(MAX_ITEM_DESC + 1)).is_err());
+        let item = store
+            .add_item(pack.id, &"x".repeat(MAX_ITEM_DESC))
+            .unwrap();
+
+        assert!(store
+            .set_item_detail(item.id, &"x".repeat(MAX_ITEM_DETAIL + 1))
+            .is_err());
+        assert!(store
+            .set_item_detail(item.id, &"x".repeat(MAX_ITEM_DETAIL))
+            .is_ok());
+        assert!(store.set_item_detail(item.id, "").is_ok());
+    }
+
+    #[test]
+    fn migrates_old_tables_without_a_detail_column() {
+        let conn = Connection::open_in_memory().expect("open in-memory database");
+        conn.execute_batch(
+            "CREATE TABLE todo_pack (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 title TEXT NOT NULL,
+                 created_at TEXT,
+                 updated_at TEXT
+             );
+             CREATE TABLE todo_list (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 desc TEXT NOT NULL,
+                 idpack INTEGER NOT NULL REFERENCES todo_pack(id) ON DELETE CASCADE,
+                 checked INTEGER NOT NULL DEFAULT 0,
+                 created_at TEXT,
+                 updated_at TEXT
+             );
+             INSERT INTO todo_pack (title) VALUES ('Old pack');
+             INSERT INTO todo_list (desc, idpack) VALUES ('Old note', 1);",
+        )
+        .expect("create legacy schema");
+
+        let store = Store::from_conn(conn).expect("migrate legacy schema");
+        let pack = &store.packs().unwrap()[0];
+        let item = &store.items(pack.id).unwrap()[0];
+        assert_eq!(item.desc, "Old note");
+        assert_eq!(item.detail, "");
+
+        store.set_item_detail(item.id, "new detail").unwrap();
+        assert_eq!(store.items(pack.id).unwrap()[0].detail, "new detail");
+    }
+
+    #[test]
+    fn missing_rows_report_errors() {
+        let store = store();
+        assert!(store.rename_pack(404, "nope").is_err());
+        assert!(store.update_item_desc(404, "nope").is_err());
+        assert!(store.set_item_checked(404, true).is_err());
+        assert!(store.add_item(404, "nope").is_err());
+    }
+
+    #[test]
+    fn notes_are_scoped_to_their_pack() {
+        let store = store();
+        let first = store.add_pack("First").unwrap();
+        let second = store.add_pack("Second").unwrap();
+        store.add_item(first.id, "first note").unwrap();
+        store.add_item(second.id, "second note").unwrap();
+
+        assert_eq!(store.items(first.id).unwrap()[0].desc, "first note");
+        assert_eq!(store.items(second.id).unwrap()[0].desc, "second note");
+        assert_eq!(store.packs().unwrap()[0].count, 1);
+        assert_eq!(store.packs().unwrap()[1].count, 1);
+    }
 }

@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>TODONOH</title>
+        <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+        <link rel="stylesheet" href="styles.css" />
+    </head>
+    <body>
+        <div class="app">
+            <header class="topbar panel">
+                <button
+                    id="sidebar-toggle"
+                    class="icon-btn nav-toggle"
+                    type="button"
+                    aria-label="Show packs"
+                    aria-controls="sidebar"
+                    aria-expanded="false"
+                    data-icon="menu"
+                ></button>
+                <img class="logo" src="favicon.svg" alt="" width="40" height="40" />
+                <div class="headings">
+                    <h1 id="pack-title">TODONOH</h1>
+                </div>
+                <div id="progress" class="progress" hidden>
+                    <span id="progress-label" class="progress-label">0/0 done</span>
+                    <div class="progress-track">
+                        <div id="progress-bar" class="progress-bar"></div>
+                    </div>
+                </div>
+            </header>
+
+            <div class="body">
+                <button
+                    id="sidebar-rail"
+                    class="sidebar-rail"
+                    type="button"
+                    aria-label="Open packs"
+                    aria-controls="sidebar"
+                    aria-expanded="false"
+                    data-icon="menu"
+                ></button>
+                <div id="scrim" class="scrim" hidden></div>
+
+                <aside
+                    id="sidebar"
+                    class="panel sidebar"
+                    aria-label="Packs"
+                    aria-hidden="true"
+                >
+                    <div class="sidebar-head">
+                        <h2>My packs</h2>
+                        <button
+                            id="sidebar-close"
+                            class="icon-btn"
+                            type="button"
+                            aria-label="Hide packs"
+                            data-icon="close"
+                        ></button>
+                    </div>
+                    <div class="pack-scroll">
+                        <ul id="pack-list" class="pack-list"></ul>
+                        <p id="pack-empty" class="hint" hidden>
+                            No packs yet. Create one below to start writing.
+                        </p>
+                    </div>
+                    <form id="pack-form" class="add-form" autocomplete="off">
+                        <input
+                            id="pack-input"
+                            name="title"
+                            maxlength="60"
+                            placeholder="New pack name"
+                            aria-label="New pack name"
+                        />
+                        <button
+                            class="add-btn"
+                            type="submit"
+                            aria-label="Add pack"
+                            data-icon="plus"
+                        ></button>
+                    </form>
+                </aside>
+
+                <main id="content" class="panel content">
+                    <div id="content-loading" class="center-state">
+                        <div class="state-emoji" aria-hidden="true">☁️</div>
+                        <p class="state-title">Loading your notes…</p>
+                    </div>
+
+                    <div id="content-error" class="center-state" hidden>
+                        <div class="state-emoji" aria-hidden="true">⚠️</div>
+                        <h2 class="state-title">Something went wrong</h2>
+                        <p id="error-text" class="state-copy"></p>
+                        <button id="retry" class="primary-btn" type="button">Try again</button>
+                    </div>
+
+                    <div id="content-empty" class="center-state" hidden>
+                        <div class="state-emoji" aria-hidden="true">☁️</div>
+                        <h2 class="state-title" id="empty-title">Pick a pack to begin</h2>
+                        <p class="state-copy" id="empty-copy">
+                            Packs keep your notes grouped — one for work, one for home, one
+                            for the ideas you don't want to lose.
+                        </p>
+                        <button id="empty-action" class="primary-btn" type="button">
+                            Create a pack
+                        </button>
+                    </div>
+
+                    <div id="content-board" class="board" hidden>
+                        <div class="board-head">
+                            <h2 class="board-title">Notes</h2>
+                            <span id="board-badge" class="badge">0 left</span>
+                        </div>
+
+                        <div id="item-scroll" class="item-scroll">
+                            <ul id="item-list" class="item-list"></ul>
+                            <div id="item-empty" class="item-empty" hidden>
+                                Nothing here yet. Add your first note below.
+                            </div>
+                        </div>
+
+                        <form id="item-form" class="add-form" autocomplete="off">
+                            <input
+                                id="item-input"
+                                name="desc"
+                                maxlength="250"
+                                placeholder="Add a note and press Enter"
+                                aria-label="New note"
+                            />
+                            <button
+                                class="add-btn"
+                                type="submit"
+                                aria-label="Add note"
+                                data-icon="plus"
+                            ></button>
+                        </form>
+                    </div>
+                </main>
+            </div>
+        </div>
+
+        <div
+            id="item-menu"
+            class="item-menu"
+            role="menu"
+            aria-label="Note actions"
+            hidden
+        >
+            <button type="button" role="menuitem" data-menu-action="edit">
+                Edit note
+            </button>
+            <button
+                type="button"
+                role="menuitem"
+                data-menu-action="detail"
+                id="item-menu-detail"
+            >
+                Add note below
+            </button>
+            <button
+                type="button"
+                role="menuitem"
+                data-menu-action="delete"
+                class="danger"
+            >
+                Delete note
+            </button>
+        </div>
+
+        <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+        <script src="app.js"></script>
+    </body>
+</html>
