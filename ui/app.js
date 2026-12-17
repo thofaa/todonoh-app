@@ -297,10 +297,8 @@
                     iconButton("close", "Cancel rename", cancelEdit),
                 );
                 dom.packList.append(row);
-                requestAnimationFrame(() => {
-                    input.focus();
-                    input.select();
-                });
+                input.focus();
+                input.select();
                 continue;
             }
 
@@ -652,6 +650,7 @@
         closeItemMenu();
         state.menuPackId = pack.id;
         dom.packMenuStar.textContent = pack.starred ? "Unstar pack" : "Star pack";
+        cancelSidebarClose();
         placeMenu(dom.packMenu, anchor);
     }
 
@@ -974,8 +973,31 @@
     let sidebarCloseTimer = 0;
     let railCooldownUntil = 0;
 
-    function openSidebar() {
+    function cancelSidebarClose() {
         clearTimeout(sidebarCloseTimer);
+    }
+
+    function keepSidebarOpen() {
+        return (
+            dom.sidebar.matches(":hover") ||
+            dom.sidebar.contains(document.activeElement) ||
+            dom.packMenu.matches(":hover") ||
+            state.menuPackId !== null
+        );
+    }
+
+    function scheduleSidebarClose() {
+        cancelSidebarClose();
+        sidebarCloseTimer = setTimeout(() => {
+            if (keepSidebarOpen()) {
+                return;
+            }
+            closeSidebar();
+        }, 320);
+    }
+
+    function openSidebar() {
+        cancelSidebarClose();
         dom.sidebar.classList.add("open");
         dom.sidebar.removeAttribute("aria-hidden");
         dom.scrim.hidden = false;
@@ -985,7 +1007,8 @@
     }
 
     function closeSidebar() {
-        clearTimeout(sidebarCloseTimer);
+        cancelSidebarClose();
+        closePackMenu();
         dom.sidebar.classList.remove("open");
         dom.sidebar.setAttribute("aria-hidden", "true");
         dom.scrim.hidden = true;
@@ -1036,20 +1059,20 @@
                 openSidebar();
             }
         });
-        dom.sidebar.addEventListener("mouseenter", () => {
-            clearTimeout(sidebarCloseTimer);
-        });
+        dom.sidebar.addEventListener("mouseenter", cancelSidebarClose);
         dom.sidebar.addEventListener("mouseleave", () => {
-            clearTimeout(sidebarCloseTimer);
-            sidebarCloseTimer = setTimeout(() => {
-                if (
-                    dom.sidebar.matches(":hover") ||
-                    dom.sidebar.contains(document.activeElement)
-                ) {
-                    return;
-                }
-                closeSidebar();
-            }, 320);
+            // Keep the sidebar open while its pack menu is being used.
+            if (state.menuPackId !== null) {
+                return;
+            }
+            scheduleSidebarClose();
+        });
+        dom.packMenu.addEventListener("mouseenter", cancelSidebarClose);
+        dom.packMenu.addEventListener("mouseleave", () => {
+            if (state.menuPackId !== null) {
+                return;
+            }
+            scheduleSidebarClose();
         });
 
         dom.itemMenu.addEventListener("click", (event) => {
