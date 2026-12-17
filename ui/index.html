@@ -21,7 +21,17 @@
                 ></button>
                 <img class="logo" src="favicon.svg" alt="" width="40" height="40" />
                 <div class="headings">
-                    <h1 id="pack-title">TODONOH</h1>
+                    <div class="title-line">
+                        <span
+                            id="pack-title-star"
+                            class="title-star"
+                            role="img"
+                            aria-label="Starred pack"
+                            hidden
+                            data-icon="star"
+                        ></span>
+                        <h1 id="pack-title">TODONOH</h1>
+                    </div>
                 </div>
                 <div id="progress" class="progress" hidden>
                     <span id="progress-label" class="progress-label">0/0 done</span>
@@ -59,7 +69,7 @@
                             data-icon="close"
                         ></button>
                     </div>
-                    <div class="pack-scroll">
+                    <div id="pack-scroll" class="pack-scroll">
                         <ul id="pack-list" class="pack-list"></ul>
                         <p id="pack-empty" class="hint" hidden>
                             No packs yet. Create one below to start writing.
@@ -141,12 +151,48 @@
         </div>
 
         <div
+            id="pack-menu"
+            class="item-menu"
+            role="menu"
+            aria-label="Pack actions"
+            hidden
+        >
+            <button
+                type="button"
+                role="menuitem"
+                data-pack-action="star"
+                id="pack-menu-star"
+            >
+                Star pack
+            </button>
+            <button type="button" role="menuitem" data-pack-action="rename">
+                Rename pack
+            </button>
+            <button
+                type="button"
+                role="menuitem"
+                data-pack-action="delete"
+                class="danger"
+            >
+                Delete pack
+            </button>
+        </div>
+
+        <div
             id="item-menu"
             class="item-menu"
             role="menu"
             aria-label="Note actions"
             hidden
         >
+            <button
+                type="button"
+                role="menuitem"
+                data-menu-action="star"
+                id="item-menu-star"
+            >
+                Star note
+            </button>
             <button type="button" role="menuitem" data-menu-action="edit">
                 Edit note
             </button>

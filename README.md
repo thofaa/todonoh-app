@@ -10,7 +10,12 @@ Tauri 2 desktop window, no local web server</strong>
 
 - Packs (named collections) and notes inside them.
 - Add, rename, check off, and delete notes. Add, rename, and delete packs.
-- Each note can hold a free-form extra note below it.
+- Star packs and notes for a gold highlight and star badge; the active starred
+  pack also shows its star next to the header title.
+- Each note can hold a free-form extra note below it; it stays collapsed until
+  hovered or expanded with its chevron.
+- One three-dot menu per note (star, edit, extra note, delete) and one per pack
+  (star, rename, delete).
 
 ## Run in development
 

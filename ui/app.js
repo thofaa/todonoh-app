@@ -17,6 +17,7 @@
         check: '<path d="m20 6-11 11-5-5"/>',
         more: '<path d="M12 5h.01M12 12h.01M12 19h.01" stroke-width="3"/>',
         chevron: '<path d="m6 9 6 6 6-6"/>',
+        star: '<path d="M12 3.4l2.65 5.37 5.93.86-4.29 4.18 1.01 5.9L12 16.93l-5.3 2.78 1.01-5.9L3.42 9.63l5.93-.86L12 3.4z"/>',
     };
 
     function svg(name) {
@@ -25,7 +26,7 @@
 
     function icon(name) {
         const span = document.createElement("span");
-        span.className = "icon";
+        span.className = "icon icon-" + name;
         span.innerHTML = svg(name);
         return span;
     }
@@ -83,7 +84,12 @@
         scrim: document.getElementById("scrim"),
         itemMenu: document.getElementById("item-menu"),
         itemMenuDetail: document.getElementById("item-menu-detail"),
+        itemMenuStar: document.getElementById("item-menu-star"),
+        packMenu: document.getElementById("pack-menu"),
+        packMenuStar: document.getElementById("pack-menu-star"),
+        packTitleStar: document.getElementById("pack-title-star"),
         packList: document.getElementById("pack-list"),
+        packScroll: document.getElementById("pack-scroll"),
         packEmpty: document.getElementById("pack-empty"),
         packForm: document.getElementById("pack-form"),
         packInput: document.getElementById("pack-input"),
@@ -120,6 +126,7 @@
         editingDetailId: null,
         expandedDetails: new Set(),
         menuItemId: null,
+        menuPackId: null,
         confirm: null,
         loadToken: 0,
     };
@@ -201,10 +208,12 @@
         const pack = currentPack();
         if (!pack) {
             dom.packTitle.textContent = "TODONOH";
+            dom.packTitleStar.hidden = true;
             dom.progress.hidden = true;
             return;
         }
         dom.packTitle.textContent = pack.title;
+        dom.packTitleStar.hidden = !pack.starred;
         updateCounters();
     }
 
@@ -216,7 +225,8 @@
             const row = h("li", {
                 class:
                     "pack-row" +
-                    (pack.id === state.currentId ? " is-current" : ""),
+                    (pack.id === state.currentId ? " is-current" : "") +
+                    (pack.starred ? " is-starred" : ""),
             });
 
             if (
@@ -228,6 +238,17 @@
                     h(
                         "span",
                         { class: "pack-open" },
+                        pack.starred
+                            ? h(
+                                  "span",
+                                  {
+                                      class: "pack-star",
+                                      role: "img",
+                                      "aria-label": "Starred",
+                                  },
+                                  icon("star"),
+                              )
+                            : null,
                         h("span", { class: "pack-name", text: pack.title }),
                     ),
                     h(
@@ -291,29 +312,40 @@
                     "aria-current":
                         pack.id === state.currentId ? "true" : "false",
                 },
+                pack.starred
+                    ? h(
+                          "span",
+                          {
+                              class: "pack-star",
+                              role: "img",
+                              "aria-label": "Starred",
+                          },
+                          icon("star"),
+                      )
+                    : null,
                 h("span", { class: "pack-name", text: pack.title }),
                 h("span", { class: "pack-count", text: String(pack.count) }),
             );
             open.addEventListener("click", () => selectPack(pack.id));
 
-            row.append(
-                open,
-                iconButton("pencil", "Rename pack", () => {
-                    state.confirm = null;
-                    state.editingPackId = pack.id;
-                    renderPacks();
-                }),
-                iconButton(
-                    "trash",
-                    "Delete pack",
-                    () => {
-                        state.editingPackId = null;
-                        state.confirm = { type: "pack", id: pack.id };
-                        renderPacks();
-                    },
-                    "danger",
-                ),
+            const menuButton = h(
+                "button",
+                {
+                    class: "icon-btn pack-menu-btn",
+                    type: "button",
+                    "aria-label": `Actions for pack ${pack.title}`,
+                    "aria-haspopup": "menu",
+                    "aria-expanded": "false",
+                    "data-pack-menu": String(pack.id),
+                },
+                icon("more"),
             );
+            menuButton.addEventListener("click", (event) => {
+                event.stopPropagation();
+                openPackMenu(pack, menuButton);
+            });
+
+            row.append(open, menuButton);
             dom.packList.append(row);
         }
 
@@ -330,7 +362,10 @@
 
         for (const item of state.items) {
             const row = h("li", {
-                class: "item-row" + (item.checked ? " is-done" : ""),
+                class:
+                    "item-row" +
+                    (item.checked ? " is-done" : "") +
+                    (item.starred ? " is-starred" : ""),
                 "data-item-id": String(item.id),
             });
 
@@ -376,7 +411,24 @@
                     iconButton("close", "Cancel editing", cancelEdit),
                 );
             } else {
-                main.append(h("p", { class: "item-text", text: item.desc }));
+                main.append(
+                    h(
+                        "div",
+                        { class: "item-title" },
+                        item.starred
+                            ? h(
+                                  "span",
+                                  {
+                                      class: "note-star",
+                                      role: "img",
+                                      "aria-label": "Starred",
+                                  },
+                                  icon("star"),
+                              )
+                            : null,
+                        h("p", { class: "item-text", text: item.desc }),
+                    ),
+                );
             }
 
             if (state.editingDetailId === item.id) {
@@ -538,21 +590,12 @@
         return wrap;
     }
 
-    function openItemMenu(item, anchor) {
-        if (state.menuItemId === item.id) {
-            closeItemMenu();
-            return;
-        }
-        closeItemMenu();
-        state.menuItemId = item.id;
-        dom.itemMenuDetail.textContent = item.detail
-            ? "Edit note below"
-            : "Add note below";
-        dom.itemMenu.hidden = false;
+    function placeMenu(menu, anchor) {
+        menu.hidden = false;
         anchor.setAttribute("aria-expanded", "true");
 
         const rect = anchor.getBoundingClientRect();
-        const menuRect = dom.itemMenu.getBoundingClientRect();
+        const menuRect = menu.getBoundingClientRect();
         const margin = 8;
         const left = Math.max(
             margin,
@@ -565,9 +608,24 @@
         if (top + menuRect.height > window.innerHeight - margin) {
             top = rect.top - menuRect.height - 6;
         }
-        dom.itemMenu.style.left = `${left}px`;
-        dom.itemMenu.style.top = `${Math.max(margin, top)}px`;
-        dom.itemMenu.querySelector('[role="menuitem"]')?.focus();
+        menu.style.left = `${left}px`;
+        menu.style.top = `${Math.max(margin, top)}px`;
+        menu.querySelector('[role="menuitem"]')?.focus();
+    }
+
+    function openItemMenu(item, anchor) {
+        if (state.menuItemId === item.id) {
+            closeItemMenu();
+            return;
+        }
+        closeItemMenu();
+        closePackMenu();
+        state.menuItemId = item.id;
+        dom.itemMenuStar.textContent = item.starred ? "Unstar note" : "Star note";
+        dom.itemMenuDetail.textContent = item.detail
+            ? "Edit note below"
+            : "Add note below";
+        placeMenu(dom.itemMenu, anchor);
     }
 
     function closeItemMenu(refocus = false) {
@@ -582,6 +640,45 @@
         dom.itemMenu.hidden = true;
         if (refocus) {
             document.querySelector(`[data-item-menu="${id}"]`)?.focus();
+        }
+    }
+
+    function openPackMenu(pack, anchor) {
+        if (state.menuPackId === pack.id) {
+            closePackMenu();
+            return;
+        }
+        closePackMenu();
+        closeItemMenu();
+        state.menuPackId = pack.id;
+        dom.packMenuStar.textContent = pack.starred ? "Unstar pack" : "Star pack";
+        placeMenu(dom.packMenu, anchor);
+    }
+
+    function closePackMenu(refocus = false) {
+        if (state.menuPackId === null) {
+            return;
+        }
+        const id = state.menuPackId;
+        document
+            .querySelector(`[data-pack-menu="${id}"]`)
+            ?.setAttribute("aria-expanded", "false");
+        state.menuPackId = null;
+        dom.packMenu.hidden = true;
+        if (refocus) {
+            document.querySelector(`[data-pack-menu="${id}"]`)?.focus();
+        }
+    }
+
+    async function toggleItemStar(item) {
+        const starred = !item.starred;
+        try {
+            await invoke("set_item_starred", { id: item.id, starred });
+            item.starred = starred;
+            renderItems();
+            toast(starred ? "Note starred." : "Star removed from note.");
+        } catch (error) {
+            toast(errorText(error), "error");
         }
     }
 
@@ -638,6 +735,7 @@
 
     function renderAll() {
         closeItemMenu();
+        closePackMenu();
         renderPacks();
         renderHeader();
         renderBoard();
@@ -727,6 +825,24 @@
             state.editingPackId = null;
             renderAll();
             toast("Pack renamed.");
+        } catch (error) {
+            toast(errorText(error), "error");
+        }
+    }
+
+    async function togglePackStar(pack) {
+        const starred = !pack.starred;
+        try {
+            await invoke("set_pack_starred", { id: pack.id, starred });
+            state.packs = state.packs.map((entry) =>
+                entry.id === pack.id ? { ...entry, starred } : entry,
+            );
+            renderAll();
+            toast(
+                starred
+                    ? `Starred “${pack.title}”.`
+                    : `Star removed from “${pack.title}”.`,
+            );
         } catch (error) {
             toast(errorText(error), "error");
         }
@@ -949,7 +1065,9 @@
             if (!item) {
                 return;
             }
-            if (action === "edit") {
+            if (action === "star") {
+                toggleItemStar(item);
+            } else if (action === "edit") {
                 state.editingDetailId = null;
                 state.editingItemId = item.id;
                 state.confirm = null;
@@ -967,23 +1085,71 @@
             }
         });
 
-        document.addEventListener("pointerdown", (event) => {
-            if (state.menuItemId === null) {
+        dom.packMenu.addEventListener("click", (event) => {
+            const button = event.target.closest("[data-pack-action]");
+            if (!button || state.menuPackId === null) {
                 return;
             }
-            if (dom.itemMenu.contains(event.target)) {
+            const pack = state.packs.find(
+                (entry) => entry.id === state.menuPackId,
+            );
+            const action = button.dataset.packAction;
+            closePackMenu();
+            if (!pack) {
                 return;
             }
-            if (event.target.closest?.("[data-item-menu]")) {
-                return;
+            if (action === "star") {
+                togglePackStar(pack);
+            } else if (action === "rename") {
+                state.editingPackId = pack.id;
+                state.confirm = null;
+                renderPacks();
+            } else if (action === "delete") {
+                state.editingPackId = null;
+                state.confirm = { type: "pack", id: pack.id };
+                renderPacks();
             }
-            closeItemMenu();
         });
 
-        dom.itemScroll.addEventListener("scroll", () => closeItemMenu(), {
-            passive: true,
+        document.addEventListener("pointerdown", (event) => {
+            if (state.menuItemId !== null) {
+                if (
+                    !dom.itemMenu.contains(event.target) &&
+                    !event.target.closest?.("[data-item-menu]")
+                ) {
+                    closeItemMenu();
+                }
+            }
+            if (state.menuPackId !== null) {
+                if (
+                    !dom.packMenu.contains(event.target) &&
+                    !event.target.closest?.("[data-pack-menu]")
+                ) {
+                    closePackMenu();
+                }
+            }
         });
-        window.addEventListener("resize", () => closeItemMenu());
+
+        dom.itemScroll.addEventListener(
+            "scroll",
+            () => {
+                closeItemMenu();
+                closePackMenu();
+            },
+            { passive: true },
+        );
+        dom.packScroll.addEventListener(
+            "scroll",
+            () => {
+                closeItemMenu();
+                closePackMenu();
+            },
+            { passive: true },
+        );
+        window.addEventListener("resize", () => {
+            closeItemMenu();
+            closePackMenu();
+        });
 
         dom.emptyAction.addEventListener("click", () => {
             if (state.packs.length === 0) {
@@ -1004,6 +1170,10 @@
                 closeItemMenu(true);
                 return;
             }
+            if (state.menuPackId !== null) {
+                closePackMenu(true);
+                return;
+            }
             if (dom.sidebar.classList.contains("open")) {
                 closeSidebar();
             }
@@ -1014,7 +1184,8 @@
 
     async function init() {
         document.querySelectorAll("[data-icon]").forEach((node) => {
-            node.innerHTML = `<span class="icon">${svg(node.dataset.icon)}</span>`;
+            const name = node.dataset.icon;
+            node.innerHTML = `<span class="icon icon-${name}">${svg(name)}</span>`;
             node.removeAttribute("data-icon");
         });
 
